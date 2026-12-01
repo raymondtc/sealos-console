@@ -53,7 +53,9 @@ For image upgrades, query the app first. Specify `--container` for multiple cont
 
 After authorized execution use `--wait SECONDS`, or `app wait APP`, when readiness matters. Distinguish configuration accepted/visible from rollout ready. A failed, timed-out or unverifiable write must be followed by inspection, not automatic retry or rollback.
 
-Existing app network changes, CPU/memory edits, database edits/upgrades, deletion and database credential retrieval are outside this CLI's current scope. CPU/memory can be specified when creating a resource.
+Use `app route list APP --host HOST` to inspect an existing public host and `app route set` to preview adding or updating one Prefix path. Preserve sibling paths and the existing host configuration. Review the route and PVC handling in [references/operations.md](references/operations.md#public-route-changes) before executing.
+
+CPU/memory can be specified when creating a resource. Existing app CPU/memory edits, database edits and upgrades, deletion and database credential retrieval are outside this CLI's scope.
 
 ## Local simulation
 

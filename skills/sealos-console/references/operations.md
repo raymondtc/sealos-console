@@ -24,7 +24,21 @@ Console creation supports private TCP ports, persistent storage and Kubernetes f
 
 Set `ports[].public=true` to create a public HTTP endpoint with a random subdomain. `app domains` lists advertised domains; optional `ports[].domain` must select one of them. The CLI reads the platform HTTPS setting and certificate mapping, then creates the Ingress through the same `/api/applyApp` submission. Preview and execution generate different prefixes; use `publicEndpoints[].url` from execution.
 
-After creation the CLI checks network read-back through `/api/getAppByAppName`; `publicRoutingVerified` does not verify DNS, certificate validity or external reachability. A failed submission can leave partial resources. Inspect first; do not repeat creation automatically. Existing app network edits, custom domains/prefixes, public TCP/UDP forwarding, inline registry credentials, GPU settings, custom ingress rules and configuration-file mounts are not implemented.
+After creation the CLI checks network read-back through `/api/getAppByAppName`; `publicRoutingVerified` does not verify DNS, certificate validity or external reachability. A failed submission can leave partial resources. Inspect first; do not repeat creation automatically. Other app network edits, custom domains/prefixes, public TCP/UDP forwarding, inline registry credentials, GPU settings, custom ingress rules and configuration-file mounts are not implemented.
+
+## Public route changes
+
+```sh
+sealos-console --workspace NAMESPACE app route list APP --host app.example.com
+sealos-console --workspace NAMESPACE app route set APP --host app.example.com --path /downloads --service downloads --port 8080
+sealos-console --workspace NAMESPACE app route set APP --host app.example.com --path /downloads --service downloads --port 8080 --resource-version VERSION --execute
+```
+
+Use the exact host on an existing managed public Ingress. `list` shows paths, backend names and ports, the Ingress version, and whether TLS and source restrictions are present. `set` adds or updates one canonical literal Prefix path. The backend must appear with its TCP port in App Launchpad's workspace service inventory.
+
+Previews read the Console APIs. Identical settings return `unchanged`. Execution rechecks the version then submits one Ingress merge patch through `/api/updateApp`. It carries every existing rule and the selected Ingress resourceVersion. The CLI verifies the expected full spec and retained Ingress metadata and returns the new version. A failed read-back needs inspection before retrying.
+
+The provider reconciles app-owned PVCs before its update. Annotated StatefulSet claim templates are carried unchanged using the same preservation mechanism as app updates. Explicit PVC references, inline claims, or missing or ambiguous StatefulSet storage metadata prevent a changed route from being submitted. App Launchpad can also refresh its app URL record from the existing host.
 
 ## Database creation
 

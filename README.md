@@ -173,7 +173,16 @@ To choose another advertised domain, add `"domain": "apps.example.com"` to that 
 
 Plans and creation results include `publicEndpoints` with URLs. **A preview does not reserve a domain.** Each invocation generates fresh prefixes; use the URLs returned by the executed command. The client reads back `/api/getAppByAppName` and checks each public port's domain, Service and route. Missing or mismatched routing returns `WRITE_UNVERIFIED`; resources may already exist, so inspect them instead of blindly rerunning creation. `app get` returns network information without exposing the detail endpoint's environment values.
 
-`publicRoutingVerified` means the console reports the expected routing configuration. It does not prove DNS, certificate delivery, external HTTP reachability or controller readiness; `--wait` checks only workload readiness. Existing app network edits, custom domains/prefixes, TCP/UDP public forwarding, and custom ingress routes are outside this release.
+`publicRoutingVerified` means the console reports the expected routing configuration. It does not prove DNS, certificate delivery, external HTTP reachability or controller readiness; `--wait` checks only workload readiness. Other app network edits, custom domains/prefixes, TCP/UDP public forwarding, and custom ingress routes are outside this release.
+
+## Edit one route on a bound public host
+
+```sh
+sealos-console --workspace NAMESPACE app route list APP --host app.example.com
+sealos-console --workspace NAMESPACE app route set APP --host app.example.com --path /downloads --service downloads --port 8080
+```
+
+Use `--execute` to apply the same command after reviewing the plan. Pass the preview's `resourceVersion` with `--resource-version` to reject a stale plan. See [public route changes](skills/sealos-console/references/operations.md#public-route-changes).
 
 ## Upgrade an image
 

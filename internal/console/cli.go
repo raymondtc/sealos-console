@@ -26,6 +26,8 @@ Usage:
   sealos-console app create --file app.json [--execute] [--wait 120]
   sealos-console app upgrade NAME --image IMAGE [--container NAME] [--execute]
   sealos-console app update NAME --file UPDATE.json [--execute] [--wait SECONDS]
+  sealos-console app route list NAME --host HOST
+  sealos-console app route set NAME --host HOST --path PATH --service SERVICE --port PORT [--resource-version VERSION] [--execute]
   sealos-console app pods|events|stats NAME
   sealos-console app exec NAME [--pod POD] [--container NAME] [--execute] [--timeout SECONDS] [--json] -- COMMAND [ARGS...]
   sealos-console app logs NAME [--pod POD] [--container NAME] [--tail 100] [--since 1h] [--follow]
@@ -79,6 +81,7 @@ type options struct {
 	localTest                                                  bool
 	wait, timeout                                              int
 	template, templateVersion, from, tag, notes, mode, search  string
+	host, routePath, service, resourceVersion                  string
 	cpuMilli, memoryMi, storageGi, port, page                  int
 	public                                                     bool
 	command                                                    []string
@@ -126,6 +129,10 @@ func parse(args []string) (options, []string, error) {
 	f.StringVar(&o.notes, "notes", "", "")
 	f.StringVar(&o.mode, "mode", "", "")
 	f.StringVar(&o.search, "search", "", "")
+	f.StringVar(&o.host, "host", "", "")
+	f.StringVar(&o.routePath, "path", "", "")
+	f.StringVar(&o.service, "service", "", "")
+	f.StringVar(&o.resourceVersion, "resource-version", "", "")
 	f.IntVar(&o.page, "page", 1, "")
 	f.IntVar(&o.cpuMilli, "cpu-milli", 2000, "")
 	f.IntVar(&o.memoryMi, "memory-mi", 4096, "")
@@ -210,6 +217,9 @@ func commandShape(pos []string) error {
 	}
 	key := pos[0] + " " + pos[1]
 	if key == "app exec" && len(pos) == 3 {
+		return nil
+	}
+	if key == "app route" && len(pos) == 4 && (pos[2] == "list" || pos[2] == "set") {
 		return nil
 	}
 	counts := map[string]int{"skill install": 2, "skill update": 2, "skill uninstall": 2, "skill status": 2, "app pods": 3, "app logs": 3, "app events": 3, "app stats": 3, "app metrics": 3, "db pods": 3, "db logs": 3, "db events": 3, "db metrics": 3, "storage connect": 2, "storage buckets": 2, "storage bucket": 3, "storage create": 3, "storage ls": 3, "storage upload": 4, "storage download": 4, "auth login": 2, "auth status": 2, "auth logout": 2, "workspace list": 2, "app domains": 2, "app list": 2, "app get": 3, "app create": 2, "app upgrade": 3, "app update": 3, "app wait": 3, "db list": 2, "db get": 3, "db engines": 2, "db create": 2}
@@ -306,6 +316,9 @@ func run(o options, pos []string, stdin io.Reader) (result any, err error) {
 	if pos[0] == "app" && pos[1] == "exec" {
 		writing = true
 	}
+	if pos[0] == "app" && pos[1] == "route" {
+		writing = pos[2] == "set"
+	}
 	if err = s.Bind(o.workspace, writing); err != nil {
 		return nil, err
 	}
@@ -356,6 +369,19 @@ func run(o options, pos []string, stdin io.Reader) (result any, err error) {
 		}
 	}
 	switch pos[0] + " " + pos[1] {
+	case "app route":
+		if o.execute && (o.dryRun || pos[2] != "set") {
+			return nil, fail("INPUT", "--execute applies only to app route set and cannot be combined with --dry-run.")
+		}
+		if pos[2] == "set" {
+			return ops.setAppRoute(appRouteEdit{app: pos[3], host: o.host, path: o.routePath,
+				service: o.service, resourceVersion: o.resourceVersion, port: o.port, execute: o.execute})
+		}
+		target, err := ops.appRouteTarget(pos[3], o.host)
+		if err != nil {
+			return nil, err
+		}
+		return target.summary()
 	case "app exec":
 		return s.appExec(pos[2], o)
 	case "db backup":
