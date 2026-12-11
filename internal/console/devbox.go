@@ -38,18 +38,9 @@ func (s *Session) connectDevbox(execute bool) (Object, error) {
 	if !execute {
 		return plan, nil
 	}
-	// Desktop signs the provider appToken separately from its regional token.
-	// An existing CLI profile may only contain the regional token.
-	appToken := s.appToken
-	if appToken == "" {
-		switched, err := s.Desktop("POST", "/api/auth/namespace/switch", Object{"ns_uid": s.workspaceUID})
-		if err != nil {
-			return nil, err
-		}
-		appToken = str(at(switched, "appToken"))
-	}
-	if appToken == "" || tokenWorkspace(appToken) != s.Namespace {
-		return nil, fail("PROTOCOL", "Desktop did not return an app token for the selected workspace.")
+	appToken, err := s.workspaceAppToken(s.Namespace, s.workspaceUID)
+	if err != nil {
+		return nil, err
 	}
 	v, err := s.devboxAPI("POST", "/api/auth/init", appToken, Object{})
 	if err != nil {

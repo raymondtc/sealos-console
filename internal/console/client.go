@@ -348,45 +348,9 @@ func tokenWorkspace(token string) string {
 	return str(data["workspaceId"])
 }
 func (s *Session) Bind(workspace string, writing bool) error {
-	if workspace == "" {
-		workspace = s.Profile.Workspace
-	}
-	if writing && workspace == "" {
-		return fail("INPUT", "Creation and upgrade require an explicit --workspace (namespace or UID).")
-	}
-	rows, err := s.Workspaces()
+	ns, uid, err := s.selectWorkspace(workspace, writing)
 	if err != nil {
 		return err
-	}
-	current := tokenWorkspace(s.Profile.Token)
-	target := workspace
-	if target == "" {
-		target = current
-	}
-	var selected Object
-	count := 0
-	for _, row := range rows {
-		m := obj(row)
-		if target == str(m["id"]) || target == str(m["uid"]) {
-			selected = m
-			count++
-		}
-	}
-	if count != 1 {
-		return fail("INPUT", "Workspace is absent or ambiguous; use its namespace or UID.")
-	}
-	ns := str(selected["id"])
-	if current != ns {
-		switched, e := s.Desktop("POST", "/api/auth/namespace/switch", Object{"ns_uid": selected["uid"]})
-		if e != nil {
-			return e
-		}
-		token := str(at(switched, "token"))
-		if token == "" {
-			return fail("PROTOCOL", "Workspace switch returned no token.")
-		}
-		s.Profile.Token = token
-		s.appToken = str(at(switched, "appToken"))
 	}
 	data, err := s.Desktop("GET", "/api/auth/getKubeconfig", nil)
 	if err != nil {
@@ -404,13 +368,71 @@ func (s *Session) Bind(workspace string, writing bool) error {
 	}
 	s.kubeconfig = kc
 	s.Namespace = ns
-	s.workspaceUID = str(selected["uid"])
+	s.workspaceUID = uid
 	return nil
 }
-func (s *Session) Providers() (map[string]string, error) {
-	if s.providers != nil {
-		return s.providers, nil
+
+func (s *Session) selectWorkspace(workspace string, writing bool) (namespace, uid string, err error) {
+	if workspace == "" {
+		workspace = s.Profile.Workspace
 	}
+	if writing && workspace == "" {
+		return "", "", fail("INPUT", "Creation and upgrade require an explicit --workspace (namespace or UID).")
+	}
+	rows, err := s.Workspaces()
+	if err != nil {
+		return "", "", err
+	}
+	current := tokenWorkspace(s.Profile.Token)
+	target := workspace
+	if target == "" {
+		target = current
+	}
+	var selected Object
+	count := 0
+	for _, row := range rows {
+		m := obj(row)
+		if target == str(m["id"]) || target == str(m["uid"]) {
+			selected = m
+			count++
+		}
+	}
+	if count != 1 {
+		return "", "", fail("INPUT", "Workspace is absent or ambiguous; use its namespace or UID.")
+	}
+	ns := str(selected["id"])
+	if current != ns {
+		switched, e := s.Desktop("POST", "/api/auth/namespace/switch", Object{"ns_uid": selected["uid"]})
+		if e != nil {
+			return "", "", e
+		}
+		token := str(at(switched, "token"))
+		if token == "" {
+			return "", "", fail("PROTOCOL", "Workspace switch returned no token.")
+		}
+		s.Profile.Token = token
+		s.appToken = str(at(switched, "appToken"))
+	}
+	return ns, str(selected["uid"]), nil
+}
+
+func (s *Session) workspaceAppToken(namespace, uid string) (string, error) {
+	// Desktop signs the app token separately from the regional token.
+	token := s.appToken
+	if token == "" {
+		data, err := s.Desktop("POST", "/api/auth/namespace/switch", Object{"ns_uid": uid})
+		if err != nil {
+			return "", err
+		}
+		token = str(at(data, "appToken"))
+	}
+	if token == "" || tokenWorkspace(token) != namespace {
+		return "", fail("PROTOCOL", "Desktop did not return an app token for the selected workspace.")
+	}
+	return token, nil
+}
+
+func (s *Session) installedApps() ([]any, error) {
 	data, err := s.Desktop("GET", "/api/desktop/getInstalledApps", nil)
 	if err != nil {
 		return nil, err
@@ -419,23 +441,42 @@ func (s *Session) Providers() (map[string]string, error) {
 	if !ok {
 		return nil, fail("PROTOCOL", "Unexpected installed app list.")
 	}
+	return rows, nil
+}
+
+func (s *Session) providerOrigin(raw string) (string, error) {
+	base, err := originFor(raw, s.Profile.LocalTest)
+	if err != nil {
+		return "", err
+	}
 	root, _ := url.Parse(s.Profile.URL)
+	u, _ := url.Parse(base)
+	if u.Hostname() != root.Hostname() && !strings.HasSuffix(u.Hostname(), "."+root.Hostname()) {
+		return "", fail("CONFIG", "Provider is outside the platform domain; credential forwarding refused.")
+	}
+	if s.Profile.LocalTest && base != s.Profile.URL {
+		return "", fail("CONFIG", "Mock provider must use the exact same local origin.")
+	}
+	return base, nil
+}
+
+func (s *Session) Providers() (map[string]string, error) {
+	if s.providers != nil {
+		return s.providers, nil
+	}
+	rows, err := s.installedApps()
+	if err != nil {
+		return nil, err
+	}
 	found := map[string]string{}
 	for _, row := range rows {
 		key := str(at(row, "key"))
 		if key != "system-applaunchpad" && key != "system-dbprovider" && key != "system-objectstorage" && key != "system-devbox" && key != "system-terminal" {
 			continue
 		}
-		base, e := originFor(str(at(row, "data", "url")), s.Profile.LocalTest)
+		base, e := s.providerOrigin(str(at(row, "data", "url")))
 		if e != nil {
 			return nil, e
-		}
-		u, _ := url.Parse(base)
-		if u.Hostname() != root.Hostname() && !strings.HasSuffix(u.Hostname(), "."+root.Hostname()) {
-			return nil, fail("CONFIG", "Provider is outside the platform domain; credential forwarding refused.")
-		}
-		if s.Profile.LocalTest && base != s.Profile.URL {
-			return nil, fail("CONFIG", "Mock provider must use the exact same local origin.")
 		}
 		found[strings.TrimPrefix(key, "system-")] = base
 	}

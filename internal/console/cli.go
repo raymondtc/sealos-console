@@ -33,6 +33,10 @@ Usage:
   sealos-console app logs NAME [--pod POD] [--container NAME] [--tail 100] [--since 1h] [--follow]
   sealos-console app metrics NAME [--metric cpu|memory] [--since 1h]
   sealos-console db pods|events|logs|metrics NAME
+  sealos-console registry status | registry list [--page N] [--limit N]
+  sealos-console registry get NAME [--tag TAG]
+  sealos-console registry create NAME [--description TEXT] [--execute]
+  sealos-console registry guide NAME --tag TAG
   sealos-console storage buckets | storage bucket NAME | storage connect [--execute]
   sealos-console storage create NAME [--execute]
   sealos-console storage ls BUCKET [--prefix PREFIX] [--limit 100] [--next-token TOKEN]
@@ -81,6 +85,7 @@ type options struct {
 	localTest                                                  bool
 	wait, timeout                                              int
 	template, templateVersion, from, tag, notes, mode, search  string
+	description                                                string
 	host, routePath, service, resourceVersion                  string
 	cpuMilli, memoryMi, storageGi, port, page                  int
 	public                                                     bool
@@ -127,6 +132,7 @@ func parse(args []string) (options, []string, error) {
 	f.StringVar(&o.from, "from", "", "")
 	f.StringVar(&o.tag, "tag", "", "")
 	f.StringVar(&o.notes, "notes", "", "")
+	f.StringVar(&o.description, "description", "", "")
 	f.StringVar(&o.mode, "mode", "", "")
 	f.StringVar(&o.search, "search", "", "")
 	f.StringVar(&o.host, "host", "", "")
@@ -211,6 +217,9 @@ func commandShape(pos []string) error {
 	}
 	if pos[0] == "devbox" {
 		return devboxCommandShape(pos)
+	}
+	if pos[0] == "registry" {
+		return registryCommandShape(pos)
 	}
 	if pos[0] == "db" && pos[1] == "backup" {
 		return dbBackupCommandShape(pos)
@@ -305,6 +314,9 @@ func run(o options, pos []string, stdin io.Reader) (result any, err error) {
 	if pos[0] == "workspace" {
 		rows, e := s.Workspaces()
 		return Object{"workspaces": rows}, e
+	}
+	if pos[0] == "registry" {
+		return runRegistry(s, o, pos)
 	}
 	writing := len(pos) > 1 && (pos[1] == "create" || pos[1] == "upgrade" || pos[1] == "update" || pos[1] == "upload" || pos[1] == "connect")
 	if pos[0] == "devbox" {

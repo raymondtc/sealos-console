@@ -7,6 +7,7 @@ A small, standalone Go CLI and agent skill for Sealos application operations.
 - Update an image by **container name**, preserving sidecars, environment references, probes and mounts.
 - Inspect app/database Pods, logs, events and CPU/memory history; inspect all app container usage.
 - Run a program in an app Pod through the managed Sealos Terminal.
+- List and create image repositories, inspect tags and digests, and get standard Docker push commands.
 - List/create object-storage buckets and list/upload/download objects through console-managed S3 access.
 - Create DevBoxes from templates, toggle public previews, run commands and publish releases.
 - Preview writes by default; use `--execute` to submit them.
@@ -22,7 +23,7 @@ Use the installer to download a matching prebuilt binary and verify its SHA-256 
 macOS / Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/raymondtc/sealos-console/main/install.sh -o install-sealos-console.sh
+curl -fsSL https://github.com/raymondtc/sealos-console/releases/latest/download/install.sh -o install-sealos-console.sh
 sh install-sealos-console.sh
 # If ~/.local/bin is not already on PATH:
 export PATH="$HOME/.local/bin:$PATH"
@@ -31,7 +32,7 @@ export PATH="$HOME/.local/bin:$PATH"
 Windows PowerShell:
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/raymondtc/sealos-console/main/install.ps1 -OutFile install-sealos-console.ps1
+Invoke-WebRequest https://github.com/raymondtc/sealos-console/releases/latest/download/install.ps1 -OutFile install-sealos-console.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install-sealos-console.ps1
 # Add the default install directory for this session:
 $env:Path = "$env:LOCALAPPDATA\sealos-console\bin;$env:Path"
@@ -122,6 +123,24 @@ Provide the password on stdin, or through `SEALOS_PASSWORD`. Password arguments 
 Authentication follows Desktop's password login and regional session endpoints. Login saves a regional token, URL and optional selected workspace in the OS user configuration directory. It fetches the provider's workspace-scoped kubeconfig into memory and sends it to Sealos HTTP services; it never writes a kubeconfig file or connects to Kubernetes directly. This still uses kubeconfig as the provider credential. Your organization's rules for API automation continue to apply.
 
 `SEALOS_CONSOLE_CONFIG_DIR` overrides the session directory. Files use mode 0600 on Unix; on Windows protect the directory with your user ACLs. An explicit `storage connect --execute` additionally stores S3 keys per workspace in that private profile. `auth logout` removes all local profile credentials; it does not revoke the server token or S3 keys.
+
+## Manage image repositories
+
+Use the workspace's Sealos Image Service to manage repositories and resolve tags to deployment digests:
+
+```sh
+sealos-console --workspace YOUR_NAMESPACE registry status
+sealos-console --workspace YOUR_NAMESPACE registry list --page 1 --limit 100
+sealos-console --workspace YOUR_NAMESPACE registry create demo --description "Project images"
+sealos-console --workspace YOUR_NAMESPACE registry guide demo --tag v1.0.0
+sealos-console --workspace YOUR_NAMESPACE registry get demo --tag v1.0.0
+```
+
+`registry create` previews the target repository. Add `--execute` to create it and verify it by reading it back. Use a workspace-relative repository name, such as `demo` or `team/web`. `list` applies the registry's pagination and displays repositories in the selected workspace. Use `nextPage` when present.
+
+`registry guide` prints standard Docker commands for login, tagging and pushing, plus a Buildx example. Get the registry credentials from **Image Service → Access Keys** in the selected Sealos workspace. Set `REGISTRY_USERNAME` and `REGISTRY_PASSWORD` through your shell or CI secrets. Run the commands from a runner that can reach `registryHost`. For Buildx, set `TARGET_PLATFORM` to the target workload platform, such as `linux/amd64`. To push an existing local image, set `LOCAL_IMAGE` to its local tag.
+
+After Docker pushes the image, use the tag's `deploymentImage` from `registry get` as `--image` for an app upgrade or the `image` field for app creation. This reference pins the digest reported by the destination registry. [Sealos image service documentation](https://sealos.cn/docs/private-cloud/deployment/image-registry)
 
 ## Create an app
 

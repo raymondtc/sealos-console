@@ -1,11 +1,11 @@
 ---
 name: sealos-console
-description: Operate Sealos applications, databases, DevBoxes and object storage through the sealos-console CLI. Use for resource discovery, creation, image upgrades, logs, monitoring, DevBox templates and releases, and local API simulation.
+description: Operate Sealos applications, image repositories, databases, DevBoxes and object storage through the sealos-console CLI. Use for resource discovery, creation, image upgrades, logs, monitoring, DevBox templates and releases, and local API simulation.
 ---
 
 # Sealos console operations
 
-Use `sealos-console` on PATH. If absent, prefer the project's prebuilt installer: download <https://raw.githubusercontent.com/raymondtc/sealos-console/main/install.sh> for macOS/Linux or <https://raw.githubusercontent.com/raymondtc/sealos-console/main/install.ps1> for Windows, then run it. The installer verifies the release checksum and does not require Go. Manual release archives and Go source builds are fallbacks. Do not substitute the unrelated cluster lifecycle `sealos` CLI.
+Use `sealos-console` on PATH. If absent, use the prebuilt installer from the latest release. The installer verifies the release checksum and does not require Go. Manual release archives and Go source builds are fallbacks. [macOS and Linux installer](https://github.com/raymondtc/sealos-console/releases/latest/download/install.sh) · [Windows installer](https://github.com/raymondtc/sealos-console/releases/latest/download/install.ps1)
 
 The CLI provides `skill install|update --agent AGENT`, `skill status`, and `skill uninstall`. These delegate to Vercel `skills` and require Node.js >=22.20 with npm; normal platform operations do not. Scope defaults to global; use `--scope project` when the user requests a project-local installation. Install/update require explicit harness IDs, for example `codex`, `claude-code` or `cursor`. Updates install the running CLI release's skill, so upgrade the CLI first. Uninstall removes only this skill across harnesses within the chosen scope; shared directories prevent per-harness uninstall. `--dry-run` previews the exact command. Do not reinstall or manage other skills merely to perform a platform operation.
 
@@ -30,6 +30,10 @@ Queries use the console inventory and retain applications with multiple containe
 For observation and object storage, read [references/observe-storage.md](references/observe-storage.md). It covers log/container selection, missing metrics, S3 setup, bucket creation and file transfers. `storage connect --execute` can initialize a user; do not run it implicitly during read-only work. Preserve the user-selected scope for creation/uploads and avoid automatic retries after uncertain writes.
 
 To run an image's own executable in an app Pod, preview `app exec APP -- COMMAND [ARGS...]`. With authorization, add `--execute` to use the managed Sealos Terminal. Use explicit Pod and container names when there is more than one choice.
+
+## Image repositories
+
+Use `registry status` to get the workspace's registry host and `registry list` to browse repositories. `registry create REPOSITORY --description TEXT` previews creation. Add `--execute` when authorized to create that repository. Use `registry guide REPOSITORY --tag TAG` for standard Docker and Buildx commands. Run Docker from a machine that can reach the registry and use credentials from Image Service → Access Keys. After pushing, read `registry get REPOSITORY --tag TAG` and use `deploymentImage` in the app configuration.
 
 ## Create or upgrade
 
