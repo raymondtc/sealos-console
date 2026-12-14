@@ -4,6 +4,7 @@ A small, standalone Go CLI and agent skill for Sealos application operations.
 
 - Query workspaces, apps and managed databases.
 - Create apps and databases through **console APIs**, including platform-managed public HTTP/HTTPS endpoints.
+- [Preview a controlled Deployment rollout or hold traffic on a managed Service](docs/app-rollout.md).
 - Update an image by **container name**, preserving sidecars, environment references, probes and mounts.
 - Inspect app/database Pods, logs, events and CPU/memory history; inspect all app container usage.
 - Run a program in an app Pod through the managed Sealos Terminal.
@@ -225,6 +226,8 @@ No automatic retry or rollback is performed after a failed/uncertain write. Cros
 
 Use `app update NAME --file UPDATE.json` when a rollout needs coordinated image or literal environment changes across regular containers and init containers. It previews one workload patch and applies it with `--execute`. See the [app update input and examples](skills/sealos-console/references/operations.md#coordinated-app-updates).
 
+`app inspect NAME` reads Deployment images, volume mounts, environment references and the Console's same-name HPA status. `app scale NAME --replicas 0|1|2` previews scaling. Execution is limited to the local mock while the upstream update path can reconcile PVCs. See [Deployment inspection and scale rehearsal](skills/sealos-console/references/operations.md#deployment-inspection-and-scale-rehearsal).
+
 ## Create a managed database
 
 ```sh
@@ -236,9 +239,13 @@ sealos-console --workspace YOUR_NAMESPACE db create \
 
 Choose an exact version returned by `db engines`. The database schema uses CPU cores, `memoryMi`, `storageGi`, `replicas` and an explicit `terminationPolicy` (`Delete` or `WipeOut`). `backupEnabled` defaults to false; true requests a daily 02:00 backup with seven-day retention.
 
-Use `db backup list|get|create|wait` for existing databases. Manual creation follows the Console's engine policy and previews by default. See the [backup command guide](skills/sealos-console/references/operations.md#database-backups).
+Use `db backup list|get|create|wait` for existing databases. Manual creation follows the Console's engine policy and previews by default. For a completed PostgreSQL physical backup, `db backup restore DB BACKUP TARGET` previews creation of a fresh instance in the same workspace. Use `db backup inspect TARGET [DATABASE]` to read its status and catalog. See the [backup command guide](skills/sealos-console/references/operations.md#database-backups).
 
-Database edits, engine upgrades, deletion and credential retrieval are not included.
+Temporary PostgreSQL restores created with `db backup restore DB BACKUP --temporary` support `db backup cleanup` with explicit target UID, source and backup UID. Cleanup previews by default. The provider deletes by name, so a replacement after the final identity check remains a risk. See the [temporary restore cleanup guide](skills/sealos-console/references/operations.md#temporary-restore-cleanup).
+
+`db backup sql TARGET` runs a local SQL file in one transaction on a matching temporary PostgreSQL restore through the managed Terminal. See the [SQL command guide](skills/sealos-console/references/operations.md#run-sql-on-a-temporary-postgresql-restore).
+
+`db clone` and `db clone sql` preview a logical PostgreSQL clone or a receipt-guarded migration. Both commands execute only in local mock mode. See [logical clone rehearsals](skills/sealos-console/references/operations.md#logical-postgresql-clone-rehearsals).
 
 ## Logs and monitoring
 

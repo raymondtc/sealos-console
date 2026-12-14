@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -60,6 +61,54 @@ func TestDBBackupCLIAgainstSimulator(t *testing.T) {
 	duplicate := call("", 1, "db", "backup", "create", "demo-db", "before-update", "--execute")
 	if at(duplicate, "error", "code") != "ALREADY_EXISTS" {
 		t.Fatal("duplicate name did not fail before writing")
+	}
+	preview = call("", 0, "db", "backup", "restore", "demo-db", "before-update", "restore-check")
+	if preview["executed"] != false || preview["target"] != "restore-check" || preview["backupUID"] != backup["uid"] ||
+		at(preview, "configuration", "version") != "postgresql-14.8.0" {
+		t.Fatal("unexpected restore preview")
+	}
+	call("", 1, "db", "get", "restore-check")
+	sameTarget := call("", 1, "db", "backup", "restore", "demo-db", "before-update", "demo-db", "--execute")
+	if at(sameTarget, "error", "code") != "INPUT" {
+		t.Fatal("restore accepted the source as the target")
+	}
+	restored := call("", 0, "db", "backup", "restore", "demo-db", "before-update", "restore-check", "--execute", "--wait", "1")
+	if restored["executed"] != true || restored["state"] != "running" || restored["simulation"] != true ||
+		at(restored, "database", "target") != "restore-check" || at(restored, "database", "source") != "demo-db" ||
+		at(restored, "database", "backupUID") != backup["uid"] {
+		t.Fatal("restore did not verify the new target identity and state")
+	}
+	inspected := call("", 0, "db", "backup", "inspect", "restore-check", "catalog")
+	if inspected["simulation"] != true || inspected["uid"] == "" || inspected["uid"] != at(restored, "database", "uid") ||
+		inspected["source"] != "demo-db" || inspected["backupUID"] != backup["uid"] ||
+		!slices.Equal(arr(inspected["publicTables"]), []any{"item_versions", "items"}) {
+		t.Fatal("read-only inventory did not return the restored catalog")
+	}
+	inspected = call("", 0, "db", "backup", "inspect", "restore-check", "postgres")
+	if tables, ok := inspected["publicTables"].([]any); !ok || len(tables) != 0 {
+		t.Fatal("expected an explicit empty table list for postgres")
+	}
+	ordinary := dbConfig()
+	ordinary["name"] = "ordinary-db"
+	cfg, err = json.Marshal(ordinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(string(cfg), 0, "db", "create", "--file", "-", "--execute")
+	for _, test := range []struct {
+		args []string
+		code string
+	}{
+		{[]string{"restore", "demo-db", "before-update", "restore-check", "--execute"}, "ALREADY_EXISTS"},
+		{[]string{"inspect", "demo-db"}, "INPUT"},
+		{[]string{"inspect", "ordinary-db"}, "INPUT"},
+		{[]string{"inspect", "restore-check", "--execute"}, "INPUT"},
+		{[]string{"inspect", "restore-check", "unknown_database"}, "NOT_FOUND"},
+	} {
+		response := call("", 1, append([]string{"db", "backup"}, test.args...)...)
+		if at(response, "error", "code") != test.code {
+			t.Fatalf("wrong error for %v", test.args)
+		}
 	}
 }
 

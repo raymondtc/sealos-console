@@ -62,7 +62,28 @@ func (s *Server) observeAndStorage(method, path string, body object) (int, any, 
 		if w == nil {
 			return ok([]any{})
 		}
-		return ok([]any{object{"metadata": object{"name": name + "-pod", "namespace": "ns-demo", "creationTimestamp": "2026-01-01T00:00:00Z"}, "podName": name + "-pod", "spec": lookup(w, "spec", "template", "spec"), "status": object{"value": "running"}, "restarts": 0}})
+		count, draining := 1, false
+		if u.Path == "/api/getAppPodsByAppName" {
+			count = int(number(lookup(w, "spec", "replicas")))
+			if old := s.drainingAppPods[name]; old > 0 {
+				count, draining = old, true
+				delete(s.drainingAppPods, name)
+			}
+		}
+		pods := make([]any, 0, count)
+		for i := 0; i < count; i++ {
+			podName := name + "-pod"
+			if i > 0 {
+				podName += "-" + strconv.Itoa(i+1)
+			}
+			meta := object{"name": podName, "namespace": "ns-demo", "creationTimestamp": "2026-01-01T00:00:00Z"}
+			if draining {
+				meta["deletionTimestamp"] = "2026-01-01T00:10:00Z"
+			}
+			pods = append(pods, object{"metadata": meta, "podName": podName, "spec": lookup(w, "spec", "template", "spec"),
+				"status": object{"value": "running"}, "restarts": 0})
+		}
+		return ok(pods)
 	case "/api/getPodEvents", "/api/pod/getPodEvents":
 		if method == "GET" {
 			return ok(object{"items": []any{object{"type": "Normal", "reason": "Started", "message": "Simulated container started", "count": 1}}})

@@ -115,7 +115,7 @@ func main() {
 			cmd.Stderr = os.Stderr
 			must(cmd.Run())
 			archive := fmt.Sprintf("sealos-console_%s_%s_%s%s", *version, goos, arch, ext)
-			must(pack(filepath.Join(*out, archive), map[string]string{binary: target, "LICENSE": "LICENSE", "README.md": "README.md", "examples/app.json": "examples/app.json", "examples/database.json": "examples/database.json", "examples/app-public.json": "examples/app-public.json"}, goos == "windows"))
+			must(pack(filepath.Join(*out, archive), map[string]string{binary: target, "LICENSE": "LICENSE", "README.md": "README.md", "docs/app-rollout.md": "docs/app-rollout.md", "examples/app.json": "examples/app.json", "examples/database.json": "examples/database.json", "examples/app-public.json": "examples/app-public.json"}, goos == "windows"))
 			fmt.Println(archive)
 		}
 	}

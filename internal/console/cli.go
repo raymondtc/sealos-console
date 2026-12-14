@@ -22,7 +22,14 @@ Usage:
   sealos-console mock serve [--listen 127.0.0.1:8787] [--fault conflict|timeout-after-write]
   sealos-console auth login --url https://cloud.example.com --username USER --password-stdin
   sealos-console auth status | auth logout | workspace list | doctor
-  sealos-console app list | app get NAME | app domains | app wait NAME
+  sealos-console app list | app get NAME | app inspect NAME | app domains | app wait NAME
+  sealos-console app traffic NAME [--file PLAN.json [--dry-run | --execute]] [--timeout SECONDS]
+    Inspect or set a managed Service hold using uid, resourceVersion and held (boolean).
+  sealos-console app rollout NAME [--file PLAN.json [--dry-run | --execute]] [--timeout SECONDS]
+    No file inspects only. PLAN requires uid and resourceVersion. Optional replicas (0/1/2),
+    containers or initContainers arrays of {name,image}, database {container,name} and
+    assetsImage (append fixed nginx assets copier). Defaults to server dry-run via Terminal.
+  sealos-console app scale NAME --replicas 0|1|2 [--resource-version VERSION] [--execute] [--wait [SECONDS]]
   sealos-console app create --file app.json [--execute] [--wait 120]
   sealos-console app upgrade NAME --image IMAGE [--container NAME] [--execute]
   sealos-console app update NAME --file UPDATE.json [--execute] [--wait SECONDS]
@@ -44,9 +51,16 @@ Usage:
   sealos-console storage download BUCKET KEY --output NEW_PATH
   sealos-console db list | db get NAME | db engines
   sealos-console db create --file database.json [--execute] [--wait 120]
+  sealos-console db clone INSTANCE SOURCE TARGET --target-uid UID --backup-uid UID [--pod POD] [--execute] [--timeout SECONDS]
+  sealos-console db clone sql INSTANCE TARGET --receipt CLONE.json --file FILE.sql [--pod POD] [--execute] [--timeout SECONDS]
   sealos-console db backup list DB
   sealos-console db backup get DB BACKUP | db backup wait DB BACKUP [--timeout SECONDS]
   sealos-console db backup create DB BACKUP [--notes TEXT] [--execute] [--wait SECONDS]
+  sealos-console db backup restore DB BACKUP TARGET [--execute] [--wait SECONDS]
+  sealos-console db backup restore DB BACKUP --temporary [--execute] [--wait SECONDS]
+  sealos-console db backup inspect TARGET [DATABASE]
+  sealos-console db backup sql TARGET --target-uid UID --source DB --backup-uid UID --database DATABASE --file FILE.sql [--execute] [--timeout SECONDS]
+  sealos-console db backup cleanup TARGET --target-uid UID --source DB --backup-uid UID [--execute] [--wait SECONDS]
   sealos-console devbox connect [--execute]
   sealos-console devbox template list [--scope official|public|private] [--search TEXT] [--page NUMBER]
   sealos-console devbox template versions REPOSITORY_UID
@@ -68,7 +82,8 @@ Common flags (may appear before or after the command):
 
 Platform writes default to a read-only preview. --execute sends the mutation.
 Skill commands act locally immediately; use --dry-run to preview. Node.js >=22.20 + npm required.
-No CPU/configuration updates, deletion, credential export or direct Kubernetes access.
+Database cleanup is restricted to CLI-marked temporary restores.
+No CPU/configuration updates, credential export or direct Kubernetes access.
 Use SEALOS_PASSWORD or --password-stdin; passwords are not accepted in command arguments.
 `
 
@@ -83,13 +98,16 @@ type options struct {
 	follow, previous                                           bool
 	passwordStdin, execute, json, help, version                bool
 	localTest                                                  bool
-	wait, timeout                                              int
+	wait, timeout, replicas                                    int
 	template, templateVersion, from, tag, notes, mode, search  string
 	description                                                string
 	host, routePath, service, resourceVersion                  string
 	cpuMilli, memoryMi, storageGi, port, page                  int
 	public                                                     bool
 	command                                                    []string
+	sqlDatabase, cloneReceipt                                  string
+	temporary                                                  bool
+	backupSource, backupTargetUID, backupUID                   string
 }
 
 func parse(args []string) (options, []string, error) {
@@ -126,6 +144,7 @@ func parse(args []string) (options, []string, error) {
 	f.BoolVar(&o.help, "h", false, "")
 	f.BoolVar(&o.version, "version", false, "")
 	f.IntVar(&o.wait, "wait", 0, "")
+	f.IntVar(&o.replicas, "replicas", -1, "")
 	f.IntVar(&o.timeout, "timeout", 120, "")
 	f.StringVar(&o.template, "template", "", "")
 	f.StringVar(&o.templateVersion, "template-version", "", "")
@@ -145,7 +164,13 @@ func parse(args []string) (options, []string, error) {
 	f.IntVar(&o.storageGi, "storage-gi", 10, "")
 	f.IntVar(&o.port, "port", 0, "")
 	f.BoolVar(&o.public, "public", false, "")
-	bools := map[string]bool{"dry-run": true, "follow": true, "previous": true, "password-stdin": true, "execute": true, "json": true, "help": true, "h": true, "version": true, "local-test": true, "public": true}
+	f.BoolVar(&o.temporary, "temporary", false, "")
+	f.StringVar(&o.backupSource, "source", "", "")
+	f.StringVar(&o.backupTargetUID, "target-uid", "", "")
+	f.StringVar(&o.backupUID, "backup-uid", "", "")
+	f.StringVar(&o.sqlDatabase, "database", "", "")
+	f.StringVar(&o.cloneReceipt, "receipt", "", "")
+	bools := map[string]bool{"dry-run": true, "follow": true, "previous": true, "password-stdin": true, "execute": true, "json": true, "help": true, "h": true, "version": true, "local-test": true, "public": true, "temporary": true}
 	flags, pos := []string{}, []string{}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -164,6 +189,11 @@ func parse(args []string) (options, []string, error) {
 			}
 			if f.Lookup(key) == nil {
 				return o, nil, fail("INPUT", "Unknown option; use --help.")
+			}
+			if a == "--wait" && len(pos) >= 2 && pos[0] == "app" && pos[1] == "scale" &&
+				(i+1 == len(args) || strings.HasPrefix(args[i+1], "--")) {
+				flags = append(flags, "--wait=120")
+				continue
 			}
 			flags = append(flags, a)
 			if !strings.Contains(a, "=") && !bools[key] {
@@ -224,23 +254,46 @@ func commandShape(pos []string) error {
 	if pos[0] == "db" && pos[1] == "backup" {
 		return dbBackupCommandShape(pos)
 	}
+	if pos[0] == "db" && pos[1] == "clone" {
+		if len(pos) != 5 {
+			return fail("INPUT", "Use db clone INSTANCE SOURCE TARGET or db clone sql INSTANCE TARGET.")
+		}
+		return nil
+	}
 	key := pos[0] + " " + pos[1]
-	if key == "app exec" && len(pos) == 3 {
+	if (key == "app exec" || key == "app rollout" || key == "app traffic") && len(pos) == 3 {
 		return nil
 	}
 	if key == "app route" && len(pos) == 4 && (pos[2] == "list" || pos[2] == "set") {
 		return nil
 	}
-	counts := map[string]int{"skill install": 2, "skill update": 2, "skill uninstall": 2, "skill status": 2, "app pods": 3, "app logs": 3, "app events": 3, "app stats": 3, "app metrics": 3, "db pods": 3, "db logs": 3, "db events": 3, "db metrics": 3, "storage connect": 2, "storage buckets": 2, "storage bucket": 3, "storage create": 3, "storage ls": 3, "storage upload": 4, "storage download": 4, "auth login": 2, "auth status": 2, "auth logout": 2, "workspace list": 2, "app domains": 2, "app list": 2, "app get": 3, "app create": 2, "app upgrade": 3, "app update": 3, "app wait": 3, "db list": 2, "db get": 3, "db engines": 2, "db create": 2}
+	counts := map[string]int{"skill install": 2, "skill update": 2, "skill uninstall": 2, "skill status": 2, "app pods": 3, "app logs": 3, "app events": 3, "app stats": 3, "app metrics": 3, "db pods": 3, "db logs": 3, "db events": 3, "db metrics": 3, "storage connect": 2, "storage buckets": 2, "storage bucket": 3, "storage create": 3, "storage ls": 3, "storage upload": 4, "storage download": 4, "auth login": 2, "auth status": 2, "auth logout": 2, "workspace list": 2, "app domains": 2, "app list": 2, "app get": 3, "app inspect": 3, "app scale": 3, "app create": 2, "app upgrade": 3, "app update": 3, "app wait": 3, "db list": 2, "db get": 3, "db engines": 2, "db create": 2}
 	if n, ok := counts[key]; !ok || len(pos) != n {
 		return fail("INPUT", "Unknown command or incorrect positional arguments; use --help.")
 	}
 	return nil
 }
 
-func run(o options, pos []string, stdin io.Reader) (result any, err error) {
+func run(o options, pos []string, stdin io.Reader, stderr io.Writer) (result any, err error) {
 	if err := commandShape(pos); err != nil {
 		return nil, err
+	}
+	if o.temporary && (len(pos) < 3 || pos[0] != "db" || pos[1] != "backup" || pos[2] != "restore") {
+		return nil, fail("INPUT", "--temporary applies only to db backup restore.")
+	}
+	clone := pos[0] == "db" && len(pos) == 5 && pos[1] == "clone"
+	cloneSQL := clone && pos[2] == "sql"
+	backupSQL := len(pos) == 4 && pos[0] == "db" && pos[1] == "backup" && pos[2] == "sql"
+	backupCleanup := len(pos) == 4 && pos[0] == "db" && pos[1] == "backup" && pos[2] == "cleanup"
+	if o.backupSource != "" && !backupSQL && !backupCleanup ||
+		(o.backupTargetUID != "" || o.backupUID != "") && !backupSQL && !backupCleanup && !(clone && !cloneSQL) {
+		return nil, fail("INPUT", "Use identity flags with db clone, db backup sql or db backup cleanup. Clone SQL takes its identity from --receipt.")
+	}
+	if o.cloneReceipt != "" && !cloneSQL {
+		return nil, fail("INPUT", "--receipt applies only to db clone sql.")
+	}
+	if o.sqlDatabase != "" && !backupSQL {
+		return nil, fail("INPUT", "--database applies only to db backup sql.")
 	}
 	profiles, err := DefaultProfiles()
 	if err != nil {
@@ -300,6 +353,14 @@ func run(o options, pos []string, stdin io.Reader) (result any, err error) {
 	if err != nil {
 		return nil, err
 	}
+	if o.execute && !p.LocalTest {
+		if clone {
+			return nil, fail("UNSUPPORTED", cloneExecutionBlocked)
+		}
+		if pos[0] == "app" && pos[1] == "scale" {
+			return nil, fail("UNSUPPORTED", appScaleBlocked)
+		}
+	}
 	defer func() {
 		if p.LocalTest {
 			if m, ok := result.(map[string]any); ok && m != nil {
@@ -318,14 +379,17 @@ func run(o options, pos []string, stdin io.Reader) (result any, err error) {
 	if pos[0] == "registry" {
 		return runRegistry(s, o, pos)
 	}
-	writing := len(pos) > 1 && (pos[1] == "create" || pos[1] == "upgrade" || pos[1] == "update" || pos[1] == "upload" || pos[1] == "connect")
+	writing := len(pos) > 1 && (pos[1] == "create" || pos[1] == "upgrade" || pos[1] == "update" || pos[1] == "scale" || pos[1] == "upload" || pos[1] == "connect")
 	if pos[0] == "devbox" {
 		writing = devboxWrites(pos)
 	}
 	if pos[0] == "db" && pos[1] == "backup" {
-		writing = pos[2] == "create"
+		writing = pos[2] == "create" || pos[2] == "restore" || backupCleanup || backupSQL
 	}
-	if pos[0] == "app" && pos[1] == "exec" {
+	if clone {
+		writing = true
+	}
+	if pos[0] == "app" && (pos[1] == "exec" || pos[1] == "rollout" || pos[1] == "traffic") {
 		writing = true
 	}
 	if pos[0] == "app" && pos[1] == "route" {
@@ -397,13 +461,29 @@ func run(o options, pos []string, stdin io.Reader) (result any, err error) {
 	case "app exec":
 		return s.appExec(pos[2], o)
 	case "db backup":
-		return runDBBackup(s, o, pos, wait)
+		return runDBBackup(s, o, pos, wait, stderr)
+	case "db clone":
+		if cloneSQL {
+			return s.runCloneSQL(pos[3], pos[4], o)
+		}
+		return s.cloneDatabase(pos[2], pos[3], pos[4], o)
 	case "app domains":
 		return ops.Domains()
 	case "app list":
 		return ops.Apps()
 	case "app get":
 		return ops.App(pos[2])
+	case "app inspect":
+		if o.execute {
+			return nil, fail("INPUT", "App inspection is read-only.")
+		}
+		return ops.inspectDeployment(pos[2])
+	case "app traffic":
+		return s.appTraffic(pos[2], o, stdin)
+	case "app rollout":
+		return s.appRollout(pos[2], o, stdin)
+	case "app scale":
+		return ops.scaleDeployment(pos[2], o, p.LocalTest, wait)
 	case "app wait":
 		return ops.WaitApp(pos[2], time.Duration(o.timeout)*time.Second, "", "")
 	case "app create":
@@ -472,7 +552,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, version strin
 		if len(pos) > 0 && pos[0] == "skill" {
 			result, err = runSkill(o, pos, version, stderr)
 		} else {
-			result, err = run(o, pos, stdin)
+			result, err = run(o, pos, stdin, stderr)
 		}
 	}
 	if err != nil {
@@ -487,7 +567,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, version strin
 		return code
 	}
 	if result, ok := result.(*appExecResult); ok {
-		if err := result.write(stdout, o.json); err != nil {
+		if err := result.write(stdout, o.json || result.jsonOnly); err != nil {
 			_ = json.NewEncoder(stderr).Encode(Object{"error": publicFailure(err)})
 			return 1
 		}
