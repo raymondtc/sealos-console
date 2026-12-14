@@ -35,12 +35,16 @@ type backupDatabase struct {
 
 type dbBackupRow struct {
 	Metadata struct {
-		Name      string `json:"name"`
-		Namespace string `json:"namespace"`
-		UID       string `json:"uid"`
-		CreatedAt string `json:"creationTimestamp"`
-		Labels    struct {
+		Name        string `json:"name"`
+		Namespace   string `json:"namespace"`
+		UID         string `json:"uid"`
+		CreatedAt   string `json:"creationTimestamp"`
+		Annotations struct {
+			ConnectionPassword string `json:"dataprotection.kubeblocks.io/connection-password"`
+		} `json:"annotations"`
+		Labels struct {
 			Database string  `json:"app.kubernetes.io/instance"`
+			Version  string  `json:"clusterversion.kubeblocks.io/name"`
 			Auto     *string `json:"dataprotection.kubeblocks.io/autobackup"`
 			Remark   string  `json:"backup-remark"`
 		} `json:"labels"`
@@ -61,14 +65,20 @@ type dbBackupRow struct {
 	} `json:"status"`
 }
 
-// The scoped list includes raw backup objects. Decode only the fields needed
-// here, leaving annotations, connection data and backend error bodies opaque.
+// Decode only the fields needed by the caller. Never print raw provider data or
+// error bodies. A backup connection password is used only in the restore request.
 func (s *Session) readDBBackupAPI(path string, output any) error {
+	return s.readDBProvider("GET", path, nil, output)
+}
+
+// Some Console catalog reads take a POST body. This helper decodes the same
+// response envelope for those read-only routes and the GET routes.
+func (s *Session) readDBProvider(method, path string, body any, output any) error {
 	base, err := s.providerBase("dbprovider")
 	if err != nil {
 		return err
 	}
-	resp, err := s.HTTP.request(s.HTTP.Client, base, "GET", path, s.kubeconfig, "", nil)
+	resp, err := s.HTTP.request(s.HTTP.Client, base, method, path, s.kubeconfig, "", body)
 	if err != nil {
 		return err
 	}
@@ -82,7 +92,7 @@ func (s *Session) readDBBackupAPI(path string, output any) error {
 		return fail("PROTOCOL", "Invalid database provider response at %s (HTTP %d).", route, resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || envelope.Code < 200 || envelope.Code >= 300 {
-		return &Failure{Code: "API_ERROR", Status: resp.StatusCode, Message: fmt.Sprintf("GET %s failed: HTTP %d, business code %d.", route, resp.StatusCode, envelope.Code)}
+		return &Failure{Code: "API_ERROR", Status: resp.StatusCode, Message: fmt.Sprintf("%s %s failed: HTTP %d, business code %d.", method, route, resp.StatusCode, envelope.Code)}
 	}
 	if len(envelope.Data) == 0 || string(envelope.Data) == "null" || json.Unmarshal(envelope.Data, output) != nil {
 		return fail("PROTOCOL", "Missing or invalid database provider data at %s.", route)
@@ -254,7 +264,7 @@ func (s *Session) createDBBackup(db backupDatabase, name, notes string, execute 
 }
 
 func dbBackupCommandShape(pos []string) error {
-	if len(pos) == 4 && pos[2] == "list" {
+	if len(pos) == 4 && (pos[2] == "list" || pos[2] == "cleanup" || pos[2] == "sql") {
 		return nil
 	}
 	if len(pos) == 5 {
@@ -263,16 +273,48 @@ func dbBackupCommandShape(pos []string) error {
 			return nil
 		}
 	}
-	return fail("INPUT", "Use db backup list DB, or db backup get|create|wait DB BACKUP.")
+	if (len(pos) == 4 || len(pos) == 5) && pos[2] == "inspect" {
+		return nil
+	}
+	if (len(pos) == 5 || len(pos) == 6) && pos[2] == "restore" {
+		return nil
+	}
+	return fail("INPUT", "Use db backup list, get, create, wait, restore, inspect, sql, or cleanup. See --help.")
 }
 
-func runDBBackup(s *Session, o options, pos []string, wait time.Duration) (Object, error) {
+func runDBBackup(s *Session, o options, pos []string, wait time.Duration, stderr io.Writer) (any, error) {
 	action := pos[2]
-	if o.execute && (o.dryRun || action != "create") {
-		return nil, fail("INPUT", "--execute applies only to db backup create and cannot be combined with --dry-run.")
+	if o.execute && (o.dryRun || action != "create" && action != "restore" && action != "cleanup" && action != "sql") {
+		return nil, fail("INPUT", "--execute applies only to db backup create, restore, sql or cleanup and cannot be combined with --dry-run.")
+	}
+	if action == "cleanup" || action == "sql" {
+		identity := temporaryDBIdentity{target: pos[3], uid: o.backupTargetUID, source: o.backupSource, backupUID: o.backupUID}
+		if action == "sql" {
+			return s.runRestoreSQL(identity, o)
+		}
+		return s.cleanupDBRestore(identity, o.execute, wait, stderr)
+	}
+	if action == "inspect" {
+		var database string
+		if len(pos) == 5 {
+			database = pos[4]
+			if !postgresCatalogName.MatchString(database) {
+				return nil, fail("INPUT", "Use a PostgreSQL database name of up to 63 ASCII letters, digits, underscores, or hyphens.")
+			}
+		}
+		return s.inspectDBRestore(pos[3], database)
 	}
 	if action != "list" && !dnsName(pos[4]) {
 		return nil, fail("INPUT", "Backup name must be a lowercase DNS name.")
+	}
+	if action == "restore" {
+		if o.temporary && len(pos) == 5 {
+			return s.restoreDBBackup(pos[3], pos[4], "", o.execute, wait)
+		}
+		if !o.temporary && len(pos) == 6 && pos[5] != "" {
+			return s.restoreDBBackup(pos[3], pos[4], pos[5], o.execute, wait)
+		}
+		return nil, fail("INPUT", "Specify either a target name or --temporary for db backup restore.")
 	}
 	db, err := s.backupDatabase(pos[3])
 	if err != nil {

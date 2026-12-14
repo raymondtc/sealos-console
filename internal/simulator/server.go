@@ -108,8 +108,11 @@ type Server struct {
 	Fault             string
 	Delay             time.Duration
 	apps              map[string]object
+	drainingAppPods   map[string]int
 	dbs               map[string]object
 	backups           map[string]object
+	dbCatalogs        map[string]map[string][]string
+	backupCatalogs    map[string]map[string][]string
 	networks          map[string][]any
 	DisableHTTPS      bool
 	version           int
@@ -124,6 +127,9 @@ func New(baseURL, fault string) *Server {
 		token: "mock." + payload + ".not-a-real-signature", credential: "apiVersion: v1\ncontexts:\n- context:\n    namespace: ns-demo\n  name: mock\ncurrent-context: mock\n"}
 	s.buckets = map[string]object{"archive": {"name": "demo-archive", "crName": "archive", "policy": "private", "isComplete": true}}
 	s.objects = map[string]map[string]storedObject{"demo-archive": {"hello.txt": {Data: []byte("hello from simulated storage\n")}}}
+	s.dbCatalogs = map[string]map[string][]string{}
+	s.backupCatalogs = map[string]map[string][]string{}
+	s.drainingAppPods = map[string]int{}
 	s.apps["web"] = s.newApp("web", "nginx:1.27.4", 1)
 	worker := s.newApp("worker", "busybox:1.36.0", 1)
 	pod := objectOf(lookup(worker, "spec", "template", "spec"))
@@ -141,7 +147,7 @@ func New(baseURL, fault string) *Server {
 	return s
 }
 func (s *Server) newApp(name, image string, replicas float64) object {
-	w := object{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": object{"name": name, "namespace": "ns-demo", "labels": object{"cloud.sealos.io/app-deploy-manager": name, "sealos-console.io/simulated": "true"}, "annotations": object{"originImageName": image}},
+	w := object{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": object{"name": name, "namespace": "ns-demo", "uid": "mock-app-" + name, "labels": object{"cloud.sealos.io/app-deploy-manager": name, "sealos-console.io/simulated": "true"}, "annotations": object{"originImageName": image}},
 		"spec": object{"replicas": replicas, "selector": object{"matchLabels": object{"app": name}}, "template": object{"metadata": object{"labels": object{"app": name}}, "spec": object{"containers": []any{object{"name": name, "image": image, "resources": object{"limits": object{"cpu": "500m", "memory": "512Mi"}}}}}}}}
 	s.markReady(w)
 	return w
@@ -155,6 +161,11 @@ func (s *Server) markReady(w object) {
 	r := number(lookup(w, "spec", "replicas"))
 	w["status"] = object{"observedGeneration": float64(s.version), "replicas": r, "updatedReplicas": r, "readyReplicas": r, "availableReplicas": r, "currentRevision": fmt.Sprint(s.version), "updateRevision": fmt.Sprint(s.version)}
 }
+func (s *Server) nextDatabaseID() string {
+	s.version++
+	return fmt.Sprintf("mock-db-%d", s.version)
+}
+
 func (s *Server) sortedApps() []any {
 	keys := []string{}
 	for k := range s.apps {
@@ -262,6 +273,17 @@ func (s *Server) route(method, path, credential string, body object) (int, any, 
 	}
 	if status, payload, mutation, handled := s.observeAndStorage(method, path, body); handled {
 		return status, payload, mutation
+	}
+	if method == "GET" && strings.HasPrefix(path, "/api/v1alpha/getAppByAppName?") {
+		u, _ := url.Parse(path)
+		name := u.Query().Get("appName")
+		work, exists := s.apps[name]
+		if !exists {
+			a, b := bad(404, "App not found.")
+			return respond(a, b)
+		}
+		a, b := good([]any{work, object{"kind": "Secret", "data": object{"password": "SIMULATED_PRIVATE_VALUE"}}})
+		return respond(a, b)
 	}
 	if method == "GET" && strings.HasPrefix(path, "/api/getAppByAppName?") {
 		u, _ := url.Parse(path)
@@ -372,6 +394,23 @@ func (s *Server) route(method, path, credential string, body object) (int, any, 
 			a, b := bad(409, "resourceVersion conflict.")
 			return respond(a, b)
 		}
+		if replicas, scale := objectOf(patch["spec"])["replicas"]; scale {
+			count := number(replicas)
+			if w["kind"] != "Deployment" || len(objectOf(patch["spec"])) != 1 || len(objectOf(patch["metadata"])) != 3 ||
+				(replicas != float64(0) && replicas != float64(1) && replicas != float64(2)) {
+				a, b := bad(400, "Scale must change only Deployment replicas.")
+				return respond(a, b)
+			}
+			if count == 0 {
+				s.drainingAppPods[n] = int(number(lookup(w, "spec", "replicas")))
+			} else {
+				delete(s.drainingAppPods, n)
+			}
+			objectOf(w["spec"])["replicas"] = count
+			s.markReady(w)
+			a, b := good(nil)
+			return a, b, true
+		}
 		podPatch := objectOf(lookup(patch, "spec", "template", "spec"))
 		pod := objectOf(lookup(w, "spec", "template", "spec"))
 		if patch["spec"] != nil && (len(objectOf(patch["spec"])) != 1 || len(objectOf(lookup(patch, "spec", "template"))) != 1 || len(podPatch) == 0) {
@@ -416,7 +455,13 @@ func (s *Server) route(method, path, credential string, body object) (int, any, 
 			a, b := bad(409, "Already exists.")
 			return respond(a, b)
 		}
-		s.dbs[n] = object{"name": n, "dbType": kind, "version": version, "cpu": cpu, "memory": memory, "storage": storage, "replicas": replicas, "status": object{"value": "Running"}}
+		s.dbs[n] = object{"id": s.nextDatabaseID(), "name": n, "dbType": kind, "version": version, "cpu": cpu, "memory": memory, "storage": storage, "replicas": replicas, "status": object{"value": "Running"}}
+		if kind == "postgresql" {
+			s.dbCatalogs[n] = map[string][]string{"postgres": {}, "template0": {}, "template1": {}}
+			if n == "demo-db" {
+				s.dbCatalogs[n]["catalog"] = []string{"items", "item_versions"}
+			}
+		}
 		a, b := good(object{"name": n, "simulation": true})
 		return a, b, true
 	}

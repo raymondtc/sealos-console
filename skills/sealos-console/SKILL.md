@@ -43,6 +43,14 @@ Read [references/operations.md](references/operations.md) for input shapes and l
 
 For database backups, use `db backup list DB` and `db backup get DB BACKUP` to inspect the selected workspace and database. `db backup create DB BACKUP` previews the manual operation. Add `--execute` only when authorized and use `--wait SECONDS` or `db backup wait DB BACKUP` to confirm `Completed`.
 
+For PostgreSQL, `db backup restore DB BACKUP TARGET` previews a fresh instance in the same workspace. Add `--execute` for an authorized restore and `--wait SECONDS` to check target identity and `Running` status. Use `db backup inspect TARGET [DATABASE]` for read-only catalog inspection. For a disposable target, use `db backup restore DB BACKUP --temporary`. Use `db backup cleanup TARGET --target-uid UID --source DB --backup-uid UID` to preview cleanup of that target. Review the name-based deletion risk before using `--execute`. The CLI checks inventory after the request and never retries the delete. Restore, inspection and cleanup have been tested locally against the simulator.
+
+Use `db backup sql TARGET --target-uid UID --source DB --backup-uid UID --database DATABASE --file migration.sql` to preview a SQL file for a CLI-marked temporary PostgreSQL restore. `--execute` uses the managed Terminal and the container's local PostgreSQL socket. Review the [SQL input and limits](references/operations.md#run-sql-on-a-temporary-postgresql-restore).
+
+`db clone` and `db clone sql` rehearse same-instance PostgreSQL cloning and receipt-guarded SQL in the local mock. Real execution is disabled. See [logical clone rehearsals](references/operations.md#logical-postgresql-clone-rehearsals).
+
+`app inspect NAME` reads Deployment image, mount, environment reference and HPA information. Use `app scale NAME --replicas 0|1|2` to preview scaling. Execute scale only against the local mock. See [Deployment inspection and scale rehearsal](references/operations.md#deployment-inspection-and-scale-rehearsal).
+
 Creation and upgrades preview by default. Inspect the plan, then add `--execute` when the user's existing authorization covers that exact target and operation. A request to develop/test tooling is not a request to mutate a production resource. Do not ask again for approval that the user has already provided.
 
 ```sh
@@ -53,13 +61,15 @@ sealos-console --profile NAME --workspace NAMESPACE app upgrade APP --container 
 
 For a new public HTTP endpoint, set `ports[].public=true`. Use `app domains` for available platform domains; `ports[].domain` optionally selects one. Preview URLs are not reserved and change when execution generates fresh prefixes. Report URLs from the executed result; routing read-back and workload readiness do not establish external reachability. Custom domains and public TCP/UDP forwarding are not implemented.
 
+For controlled maintenance use `app traffic NAME` and `app rollout NAME` to inspect a managed Service and Deployment. Read [maintenance safeguards](references/operations.md#controlled-maintenance) before previewing a change.
+
 For image upgrades, query the app first. Specify `--container` for multiple containers. Use `app update APP --file UPDATE.json` when regular and init containers must change in the same rollout or when updating literal env alongside images. Select each container in its exact array. Preserve environment references, sidecars, probes, and mounts.
 
 After authorized execution use `--wait SECONDS`, or `app wait APP`, when readiness matters. Distinguish configuration accepted/visible from rollout ready. A failed, timed-out or unverifiable write must be followed by inspection, not automatic retry or rollback.
 
 Use `app route list APP --host HOST` to inspect an existing public host and `app route set` to preview adding or updating one Prefix path. Preserve sibling paths and the existing host configuration. Review the route and PVC handling in [references/operations.md](references/operations.md#public-route-changes) before executing.
 
-CPU/memory can be specified when creating a resource. Existing app CPU/memory edits, database edits and upgrades, deletion and database credential retrieval are outside this CLI's scope.
+CPU/memory can be specified when creating a resource. The CLI supports deletion only for CLI-marked temporary database restores.
 
 ## Local simulation
 

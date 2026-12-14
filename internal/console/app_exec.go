@@ -18,9 +18,10 @@ import (
 const appExecOutputLimit = 8 << 20
 
 type appExecResult struct {
-	target Object
-	data   []byte
-	code   int
+	target   Object
+	data     []byte
+	code     int
+	jsonOnly bool
 }
 
 func (r *appExecResult) write(out io.Writer, asJSON bool) error {
@@ -109,7 +110,15 @@ func selectAppExecContainer(pod Object, name string) (string, error) {
 }
 
 func terminalExecInput(namespace, pod, container, nonce string, command []string) ([]byte, error) {
-	args := append([]string{"kubectl", "-n", namespace, "exec", pod, "-c", container, "--"}, command...)
+	return terminalCommandInput(namespace, pod, container, nonce, command, false)
+}
+
+func terminalCommandInput(namespace, pod, container, nonce string, command []string, forwardInput bool) ([]byte, error) {
+	args := []string{"kubectl", "-n", namespace, "exec", pod, "-c", container}
+	if forwardInput {
+		args = append(args, "-i")
+	}
+	args = append(append(args, "--"), command...)
 	quoted := make([]string, len(args))
 	for i, arg := range args {
 		if strings.ContainsRune(arg, 0) {
@@ -117,12 +126,18 @@ func terminalExecInput(namespace, pod, container, nonce string, command []string
 		}
 		quoted[i] = "'" + strings.ReplaceAll(arg, "'", "'\\''") + "'"
 	}
-	// This wrapper runs in the managed Terminal. kubectl sends the caller's
-	// argv directly to the target container, with neither stdin nor a TTY.
-	script := "stty -opost </dev/tty 2>/dev/null || true\n" +
-		"printf '\\036%s\\037' '" + nonce + "-start'\n" +
-		strings.Join(quoted, " ") + "\n" +
-		"code=$?\nprintf '\\036%s:%s\\037' '" + nonce + "-exit' \"$code\"\n"
+	// The managed Terminal sends argv to the container without allocating a
+	// target TTY. For uploads, stdin carries short ASCII frames from the PTY.
+	start := "printf '\\036%s\\037' '" + nonce + "-start'\n"
+	invocation := strings.Join(quoted, " ")
+	script := "stty -opost </dev/tty 2>/dev/null || true\n" + start + invocation + "\n"
+	if forwardInput {
+		// sh reads its wrapper from the base64 pipe. Redirect the exec's stdin
+		// explicitly to the controlling PTY so that it receives upload frames.
+		script = start + "stty -icanon min 1 time 0 icrnl -igncr -inlcr -opost -echo </dev/tty 2>/dev/null && " +
+			invocation + " </dev/tty\n"
+	}
+	script += "code=$?\nprintf '\\036%s:%s\\037' '" + nonce + "-exit' \"$code\"\n"
 	line := "0 printf '%s' '" + base64.StdEncoding.EncodeToString([]byte(script)) + "' | base64 -d | sh; exit\r"
 	// ttyd's interactive Terminal starts with a canonical PTY input line.
 	if len(line) > 3800 {
@@ -205,6 +220,10 @@ func (s *Session) terminalSocket(endpoint string) (socket, origin, auth string, 
 }
 
 func (s *Session) runAppTerminal(ctx context.Context, endpoint, nonce string, line []byte) (*appExecResult, error) {
+	return s.runTerminal(ctx, endpoint, nonce, line, nil)
+}
+
+func (s *Session) runTerminal(ctx context.Context, endpoint, nonce string, line []byte, upload *terminalUpload) (*appExecResult, error) {
 	socket, origin, auth, err := s.terminalSocket(endpoint)
 	if err != nil {
 		return nil, err
@@ -262,12 +281,21 @@ func (s *Session) runAppTerminal(ctx context.Context, endpoint, nonce string, li
 			return nil, fail("OUTPUT_LIMIT", "Command output exceeds the CLI's 8 MiB limit.")
 		}
 		if started {
+			if upload != nil && !upload.sentEnd {
+				output, err = upload.advance(ctx, conn, nonce, output)
+				if err != nil {
+					return nil, err
+				}
+			}
 			if i := bytes.Index(output, exit); i >= 0 {
 				tail := output[i+len(exit):]
 				if end := bytes.IndexByte(tail, '\x1f'); end >= 0 {
 					code, err := strconv.Atoi(string(tail[:end]))
 					if err != nil || code < 0 || code > 255 {
 						return nil, fail("PROTOCOL", "Terminal returned an invalid remote exit status.")
+					}
+					if code == 0 && upload != nil && !upload.sentEnd {
+						return nil, fail("PROTOCOL", "Terminal exited before the upload completed.")
 					}
 					return &appExecResult{data: output[:i], code: code}, nil
 				}
