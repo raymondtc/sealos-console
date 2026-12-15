@@ -25,6 +25,7 @@ Usage:
   sealos-console app list | app get NAME | app inspect NAME | app domains | app wait NAME
   sealos-console app traffic NAME [--file PLAN.json [--dry-run | --execute]] [--timeout SECONDS]
     Inspect or set a managed Service hold using uid, resourceVersion and held (boolean).
+  sealos-console app secret-file NAME --file PLAN.json --secret-file PATH [--dry-run | --execute] [--timeout SECONDS]
   sealos-console app rollout NAME [--file PLAN.json [--dry-run | --execute]] [--timeout SECONDS]
     No file inspects only. PLAN requires uid and resourceVersion. Optional replicas (0/1/2),
     containers or initContainers arrays of {name,image}, database {container,name} and
@@ -88,6 +89,7 @@ Use SEALOS_PASSWORD or --password-stdin; passwords are not accepted in command a
 `
 
 type options struct {
+	secretFile                                                 string
 	agents                                                     agentFlags
 	scope                                                      string
 	dryRun                                                     bool
@@ -131,6 +133,7 @@ func parse(args []string) (options, []string, error) {
 	f.StringVar(&o.workspace, "workspace", "", "")
 	f.StringVar(&o.base, "url", "", "")
 	f.StringVar(&o.username, "username", os.Getenv("SEALOS_USERNAME"), "")
+	f.StringVar(&o.secretFile, "secret-file", "", "")
 	f.StringVar(&o.file, "file", "", "")
 	f.StringVar(&o.image, "image", "", "")
 	f.StringVar(&o.container, "container", "", "")
@@ -261,7 +264,7 @@ func commandShape(pos []string) error {
 		return nil
 	}
 	key := pos[0] + " " + pos[1]
-	if (key == "app exec" || key == "app rollout" || key == "app traffic") && len(pos) == 3 {
+	if (key == "app exec" || key == "app rollout" || key == "app secret-file" || key == "app traffic") && len(pos) == 3 {
 		return nil
 	}
 	if key == "app route" && len(pos) == 4 && (pos[2] == "list" || pos[2] == "set") {
@@ -277,6 +280,9 @@ func commandShape(pos []string) error {
 func run(o options, pos []string, stdin io.Reader, stderr io.Writer) (result any, err error) {
 	if err := commandShape(pos); err != nil {
 		return nil, err
+	}
+	if o.secretFile != "" && (pos[0] != "app" || pos[1] != "secret-file") {
+		return nil, fail("INPUT", "--secret-file applies only to app secret-file.")
 	}
 	if o.temporary && (len(pos) < 3 || pos[0] != "db" || pos[1] != "backup" || pos[2] != "restore") {
 		return nil, fail("INPUT", "--temporary applies only to db backup restore.")
@@ -389,7 +395,7 @@ func run(o options, pos []string, stdin io.Reader, stderr io.Writer) (result any
 	if clone {
 		writing = true
 	}
-	if pos[0] == "app" && (pos[1] == "exec" || pos[1] == "rollout" || pos[1] == "traffic") {
+	if pos[0] == "app" && (pos[1] == "exec" || pos[1] == "rollout" || pos[1] == "secret-file" || pos[1] == "traffic") {
 		writing = true
 	}
 	if pos[0] == "app" && pos[1] == "route" {
@@ -480,6 +486,8 @@ func run(o options, pos []string, stdin io.Reader, stderr io.Writer) (result any
 		return ops.inspectDeployment(pos[2])
 	case "app traffic":
 		return s.appTraffic(pos[2], o, stdin)
+	case "app secret-file":
+		return s.appSecretFile(pos[2], o, stdin)
 	case "app rollout":
 		return s.appRollout(pos[2], o, stdin)
 	case "app scale":

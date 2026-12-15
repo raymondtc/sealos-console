@@ -55,6 +55,10 @@ func rolloutPlan(w, plan Object) ([]Object, Object, error) {
 	if err := checkFields(plan, []string{"uid", "resourceVersion", "replicas", "containers", "initContainers", "database", "assetsImage"}, []string{"uid", "resourceVersion"}); err != nil {
 		return nil, nil, fail("INPUT", "Expected uid, resourceVersion and only supported rollout fields.")
 	}
+	return rolloutChanges(w, plan, false)
+}
+
+func rolloutChanges(w, plan Object, allowEmpty bool) ([]Object, Object, error) {
 	var patch []Object
 	for _, k := range []string{"uid", "resourceVersion"} {
 		if str(plan[k]) == "" || at(w, "metadata", k) != plan[k] {
@@ -135,7 +139,7 @@ func rolloutPlan(w, plan Object) ([]Object, Object, error) {
 		patch = append(patch, Object{"op": "add", "path": path, "value": value})
 		pod["initContainers"] = append(arr(pod["initContainers"]), copier)
 	}
-	if len(patch) == 2 {
+	if len(patch) == 2 && !allowEmpty {
 		return nil, nil, fail("INPUT", "No rollout changes.")
 	}
 	return patch, spec, nil
@@ -304,6 +308,23 @@ func rolloutSummary(w, hpas, legacyPods, namedPods Object) (Object, error) {
 	return out, nil
 }
 
+func (s *Session) inspectDeployment(ctx context.Context, name string) (Object, Object, error) {
+	rows, err := s.rolloutTerminal(ctx, name, nil, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	w := rows[0]
+	if !s.matchesDeployment(name, w) {
+		return nil, nil, fail("PROTOCOL", "Expected a managed Deployment with the requested identity.")
+	}
+	out, err := rolloutSummary(w, rows[1], rows[2], rows[3])
+	return w, out, err
+}
+
+func (s *Session) matchesDeployment(name string, d Object) bool {
+	return at(d, "metadata", "deletionTimestamp") == nil && d["kind"] == "Deployment" && at(d, "metadata", "name") == name && at(d, "metadata", "namespace") == s.Namespace && str(at(d, "metadata", "uid")) != "" && str(at(d, "metadata", "resourceVersion")) != "" && managedAppWorkload(d) == nil
+}
+
 func (s *Session) appRollout(name string, o options, stdin io.Reader) (Object, error) {
 	if o.timeout <= 0 || o.execute && o.dryRun || o.file == "" && (o.execute || o.dryRun) || o.replicas != -1 || o.resourceVersion != "" || o.image != "" || o.container != "" || o.wait != 0 || len(o.command) > 0 {
 		return nil, fail("INPUT", "Use app rollout NAME for inspection or --file PLAN.json with either --dry-run or --execute.")
@@ -318,18 +339,7 @@ func (s *Session) appRollout(name string, o options, stdin io.Reader) (Object, e
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(o.timeout)*time.Second)
 	defer cancel()
-	rows, err := s.rolloutTerminal(ctx, name, nil, false)
-	if err != nil {
-		return nil, err
-	}
-	w := rows[0]
-	matches := func(d Object) bool {
-		return at(d, "metadata", "deletionTimestamp") == nil && d["kind"] == "Deployment" && at(d, "metadata", "name") == name && at(d, "metadata", "namespace") == s.Namespace && str(at(d, "metadata", "uid")) != "" && str(at(d, "metadata", "resourceVersion")) != "" && managedAppWorkload(d) == nil
-	}
-	if !matches(w) {
-		return nil, fail("PROTOCOL", "Expected a managed Deployment with the requested identity.")
-	}
-	out, err := rolloutSummary(w, rows[1], rows[2], rows[3])
+	w, out, err := s.inspectDeployment(ctx, name)
 	if err != nil || plan == nil {
 		return out, err
 	}
@@ -348,8 +358,12 @@ func (s *Session) appRollout(name string, o options, stdin io.Reader) (Object, e
 	}
 	// A successful preview never authorizes a different patch. Both requests
 	// carry the original UID and resourceVersion tests, including after approval.
+	return s.submitDeployment(ctx, name, w, plan, patch, expected, o.execute, nil, "app.rollout", out)
+}
+
+func (s *Session) submitDeployment(ctx context.Context, name string, w, plan Object, patch []Object, expected Object, execute bool, beforeWrite func() error, operation string, out Object) (Object, error) {
 	verify := func(actual Object) bool {
-		return matches(actual) && at(actual, "metadata", "uid") == plan["uid"] && sameJSON(actual["spec"], expected) &&
+		return s.matchesDeployment(name, actual) && at(actual, "metadata", "uid") == plan["uid"] && sameJSON(actual["spec"], expected) &&
 			sameJSON(at(actual, "metadata", "labels"), at(w, "metadata", "labels")) &&
 			sameJSON(at(actual, "metadata", "annotations"), at(w, "metadata", "annotations"))
 	}
@@ -360,7 +374,12 @@ func (s *Session) appRollout(name string, o options, stdin io.Reader) (Object, e
 	if !verify(response[0]) {
 		return nil, fail("PROTOCOL", "Server dry-run returned a different Deployment or configuration. No write sent.")
 	}
-	if o.execute {
+	if execute {
+		if beforeWrite != nil {
+			if err := beforeWrite(); err != nil {
+				return nil, err
+			}
+		}
 		response, err = s.rolloutTerminal(ctx, name, patch, true)
 		if err != nil || !verify(response[0]) || at(response[0], "metadata", "resourceVersion") == plan["resourceVersion"] {
 			return nil, fail("WRITE_UNVERIFIED", "Rollout could not be verified. Inspect before any further write.")
@@ -371,5 +390,5 @@ func (s *Session) appRollout(name string, o options, stdin io.Reader) (Object, e
 	for _, op := range patch[2:] {
 		paths = append(paths, str(op["path"]))
 	}
-	return Object{"operation": "app.rollout", "before": out, "paths": paths, "plan": plan, "executed": o.execute, "serverDryRun": true, "resourceVersion": at(actual, "metadata", "resourceVersion")}, nil
+	return Object{"operation": operation, "before": out, "paths": paths, "plan": plan, "executed": execute, "serverDryRun": true, "resourceVersion": at(actual, "metadata", "resourceVersion")}, nil
 }

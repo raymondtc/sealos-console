@@ -83,3 +83,33 @@ Use this only in an authorized maintenance window. A hold interrupts new traffic
 2. Save the current UID and resource version in a fresh JSON plan, for example `{"uid":"example-service-uid","resourceVersion":"120","held":true}`. Run `sealos-console --profile demo --workspace ns-demo app traffic demo --file hold.json` for a server-side dry-run. Check the selected app and the expected change.
 3. Add `--execute` only for an approved hold. This adds the selector `sealos-console.io/hold=<service UID>`. Reserve that key and never set it on Pods. Verify the hold and draining before stopping the workload. A Service selector change alone cannot establish that writes stopped.
 4. After verifying recovery and workload readiness, inspect again and use the **fresh** UID and resource version with `"held":false`. Preview, then execute the approved resume and verify reachability. Only the exact hold created by this command can be removed. On an unknown write outcome inspect again before taking action.
+
+## Mount one immutable Secret file
+
+Inspect the managed Deployment with `app rollout` first. Choose a fresh Secret name in the namespace. Save this non-sensitive plan as `plan.json`, replacing the example identity and targets. Both image arrays are optional.
+
+```json
+{
+  "uid": "deployment-uid",
+  "resourceVersion": "120",
+  "container": "web",
+  "secretName": "web-key-v1",
+  "key": "key.json",
+  "mountPath": "/run/credentials/key.json",
+  "env": "KEY_FILE",
+  "containers": [{"name": "web", "image": "registry.example/web:2"}],
+  "initContainers": [{"name": "setup", "image": "registry.example/setup:2"}]
+}
+```
+
+```sh
+sealos-console --profile demo --workspace ns-demo app secret-file demo \
+  --file plan.json --secret-file /private/path/key.json --json
+```
+
+Run this command from macOS or Linux. Supply a nonempty regular file with exact mode 0600, up to 1 MiB. Symlinks are rejected. The CLI preserves all bytes, including trailing newlines. Keep the file unchanged between preview and execution. Only the plan accepts `--file -`.
+
+- The Secret name doubles as the volume name. Use a lowercase DNS label starting with a letter. The selected regular container gets one read-only subPath file (0444) and a new literal environment variable containing the absolute path. Existing env names, overlapping mounts, volume names and existing references to this Secret in the Pod spec block the plan. Other containers receive no new mounts or environment variables. Image edits use the same Deployment patch.
+- Even preview opens managed Terminals and transmits the file. Use a trusted Terminal without input recording. The fixed shell receiver disables echo before acknowledging chunks, verifies the upload and pipes the manifest to create on stdin. The CLI uses no apply, last-applied annotation or temporary copy. Terminal and cluster audit policies are outside CLI control.
+- The default preview uses server dry-run for new Secret creation and the Deployment patch. Review the plan, paths and `secretExisted`. Add `--execute` for an authorized change. Execution repeats preview, creates or verifies the Secret, then patches the Deployment with UID and resourceVersion tests. A successful result verifies returned configuration. Check readiness separately.
+- Writes are separate. A conflict or disconnect can leave the immutable Secret behind. Inspect the Deployment before retrying. An existing Secret is only reused when its plan label (derived from the non-sensitive plan excluding resourceVersion), identity, immutable Opaque type, sole key and bytes match, without annotations, owner references or deletion in progress. Refresh resourceVersion after inspection if necessary. A completed mount is never appended twice. There is no automatic retry, replacement, deletion or rollback.

@@ -4,6 +4,7 @@ A small, standalone Go CLI and agent skill for Sealos application operations.
 
 - Query workspaces, apps and managed databases.
 - Create apps and databases through **console APIs**, including platform-managed public HTTP/HTTPS endpoints.
+- [Mount an immutable Secret file on one regular container](docs/app-rollout.md#mount-one-immutable-secret-file).
 - [Preview a controlled Deployment rollout or hold traffic on a managed Service](docs/app-rollout.md).
 - Update an image by **container name**, preserving sidecars, environment references, probes and mounts.
 - Inspect app/database Pods, logs, events and CPU/memory history; inspect all app container usage.
