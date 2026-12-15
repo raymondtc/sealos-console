@@ -63,6 +63,8 @@ For a new public HTTP endpoint, set `ports[].public=true`. Use `app domains` for
 
 For controlled maintenance use `app traffic NAME` and `app rollout NAME` to inspect a managed Service and Deployment. Read [maintenance safeguards](references/operations.md#controlled-maintenance) before previewing a change.
 
+For a new read-only credential file, see [Secret file safeguards](references/operations.md#secret-files). Even a preview sends the file to the managed Terminal. Verify the destination and permission to transmit it first.
+
 For image upgrades, query the app first. Specify `--container` for multiple containers. Use `app update APP --file UPDATE.json` when regular and init containers must change in the same rollout or when updating literal env alongside images. Select each container in its exact array. Preserve environment references, sidecars, probes, and mounts.
 
 After authorized execution use `--wait SECONDS`, or `app wait APP`, when readiness matters. Distinguish configuration accepted/visible from rollout ready. A failed, timed-out or unverifiable write must be followed by inspection, not automatic retry or rollback.

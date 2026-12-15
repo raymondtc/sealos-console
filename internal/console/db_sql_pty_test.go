@@ -80,7 +80,7 @@ exec "$TEST_PYTHON" "$TEST_PSQL" "$@"
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, python, "-c", sqlPTYHarness)
+			cmd := exec.CommandContext(ctx, python, "-c", uploadPTYHarness)
 			cmd.Dir = dir
 			cmd.Env = []string{
 				"PATH=" + dir + ":/usr/bin:/bin:/sbin", "TEST_PYTHON=" + python, "TEST_PSQL=" + filepath.Join(dir, "psql.py"),
@@ -104,7 +104,7 @@ exec "$TEST_PYTHON" "$TEST_PSQL" "$@"
 	}
 }
 
-const sqlPTYHarness = `
+const uploadPTYHarness = `
 import json, os, pty, select, signal, sys, termios, time
 cfg = json.load(sys.stdin)
 nonce = cfg["nonce"].encode()
@@ -115,6 +115,7 @@ pid, fd = pty.fork()
 if pid == 0:
     settings = termios.tcgetattr(0)
     settings[3] &= ~(termios.ICANON | termios.ECHO)
+    if cfg.get("secret"): settings[3] |= termios.ECHO | termios.ECHONL
     settings[6][termios.VMIN] = 1
     settings[6][termios.VTIME] = 0
     termios.tcsetattr(0, termios.TCSANOW, settings)
@@ -146,9 +147,13 @@ try:
     send(cfg["line"].encode())
     receive(start)
     receive(ack + b"0\x1f")
+    if cfg.get("secret") and termios.tcgetattr(fd)[3] & (termios.ECHO | termios.ECHONL):
+        raise RuntimeError("echo enabled before secret upload")
     for i, chunk in enumerate(cfg["chunks"], 1):
         send(str(i).encode() + b":" + chunk.encode() + b"\r")
-        receive(ack + str(i).encode() + b"\x1f")
+        echoed = receive(ack + str(i).encode() + b"\x1f")
+        if cfg.get("secret") and echoed:
+            raise RuntimeError("unexpected output during secret upload")
     send(nonce + b"-end\r")
     out = receive(exit_marker)
     exit_code = int(receive(b"\x1f"))
@@ -156,7 +161,9 @@ try:
         raise RuntimeError("receiver exit status did not match: %d" % exit_code)
     if b"spilo-mock-private" in out or b"fake psql stderr" in out:
         raise RuntimeError("Terminal exposed password or psql stderr")
-    if exit_code == 0 and out != b"count\n1\n":
+    if cfg.get("secret"):
+        if out != cfg["expected"].encode(): raise RuntimeError("unexpected secret receiver output")
+    elif exit_code == 0 and out != b"count\n1\n":
         raise RuntimeError("unexpected successful output from psql stub")
 finally:
     os.close(fd)

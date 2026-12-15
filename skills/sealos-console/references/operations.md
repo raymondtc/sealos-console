@@ -210,3 +210,15 @@ Use an explicit profile and workspace. Both commands open a managed Terminal. Wi
 
 - `app traffic NAME --file service.json` accepts the exact Service UID and resourceVersion strings and a boolean `held`. Setting it to true interrupts new traffic through the managed ClusterIP Service. Never label Pods with `sealos-console.io/hold`. Inspect active connections and background jobs separately. Resume using fresh metadata and `held` set to false after readiness checks.
 - `app rollout NAME --file rollout.json` accepts the exact Deployment UID and resourceVersion strings, with optional replicas (0 to 2), named containers or initContainers image edits, a database object (container and name) and an assetsImage for a fixed nginx copy step. Inspect first. A database switch requires zero desired replicas and a verified empty Pod list. Check backups, write quiescence, schema compatibility and rollback before switching. Verify readiness and application behavior after each rollout.
+
+## Secret files
+
+On macOS or Linux, inspect the managed Deployment with `app rollout NAME`. Choose an unused Secret name across the workspace. Use a non-sensitive JSON plan such as:
+
+```json
+{"uid":"replace-me","resourceVersion":"120","container":"web","secretName":"web-key-v1","key":"key","mountPath":"/run/credentials/key","env":"KEY_FILE"}
+```
+
+- Confirm the target workspace, workload, trusted container image and authorization to transmit the file. Preview with `sealos-console --profile PROFILE --workspace WORKSPACE app secret-file NAME --file plan.json --secret-file PATH`. Use a regular 0600 file (1 byte to 1 MiB) and a trusted Terminal without input recording. Keep secret contents out of the plan, arguments and logs.
+- Check the proposed paths and `secretExisted`. Only the selected regular container gets the read-only file and path variable. Optional `containers` and `initContainers` image edits share the Deployment patch.
+- Keep the inputs unchanged and add `--execute` only after approval. Secret creation and the guarded Deployment patch are separate writes. Inspect after any failure. A matching immutable Secret may remain after a failed patch. Never retry blindly. Verify readiness with `app wait NAME`.

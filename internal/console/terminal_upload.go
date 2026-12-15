@@ -17,6 +17,7 @@ type terminalUpload struct {
 	offset  int
 	acked   int
 	sentEnd bool
+	quiet   bool // Secret uploads must never receive echoed bytes.
 }
 
 func (u *terminalUpload) chunks() int {
@@ -34,8 +35,11 @@ func (u *terminalUpload) advance(ctx context.Context, conn *websocket.Conn, nonc
 	if end < 0 {
 		return output, nil
 	}
+	if u.quiet && (i != 0 || end+1 != len(tail)) {
+		return nil, fail("PROTOCOL", "Unexpected Terminal output during upload. Stopped sending input.")
+	}
 	if string(tail[:end]) != strconv.Itoa(u.acked) {
-		return nil, fail("PROTOCOL", "Terminal returned an unexpected SQL chunk acknowledgement. No input was resent.")
+		return nil, fail("PROTOCOL", "Terminal returned an unexpected upload chunk acknowledgement. No input was resent.")
 	}
 	output = tail[end+1:]
 	var frame string
@@ -49,7 +53,7 @@ func (u *terminalUpload) advance(ctx context.Context, conn *websocket.Conn, nonc
 		u.offset = next
 	}
 	if err := conn.Write(ctx, websocket.MessageBinary, []byte(frame)); err != nil {
-		return nil, fail("WRITE_UNVERIFIED", "Could not send SQL input to the Terminal. No input was resent.")
+		return nil, fail("WRITE_UNVERIFIED", "Could not send upload input to the Terminal. No input was resent.")
 	}
 	return output, nil
 }

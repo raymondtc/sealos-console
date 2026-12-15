@@ -43,6 +43,10 @@ func rolloutList(items ...Object) Object {
 
 // Decode Terminal frames as data only. Never invoke a shell or a cluster client.
 func mockRollout(t *testing.T, respond func(int, string) (string, int)) (*Session, *atomic.Int32) {
+	return mockRolloutUpload(t, respond, nil)
+}
+
+func mockRolloutUpload(t *testing.T, respond func(int, string) (string, int), upload func(context.Context, *websocket.Conn, int, string)) (*Session, *atomic.Int32) {
 	t.Helper()
 	auth := base64.StdEncoding.EncodeToString([]byte("test:synthetic"))
 	calls := new(atomic.Int32)
@@ -69,6 +73,10 @@ func mockRollout(t *testing.T, respond func(int, string) (string, int)) (*Sessio
 				return
 			}
 			_, frame, err := conn.Read(ctx)
+			if err == nil && upload != nil && strings.HasPrefix(string(frame), "0 exec sh -c ") {
+				upload(ctx, conn, int(calls.Add(1)), string(frame))
+				return
+			}
 			fields := strings.Split(string(frame), "'")
 			if err != nil || len(fields) != 5 || len(frame) > 3800 {
 				t.Error("unexpected terminal frame")
